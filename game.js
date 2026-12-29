@@ -17,6 +17,7 @@
   const pauseOverlay = document.getElementById('pauseOverlay');
   const gameOverOverlay = document.getElementById('gameOverOverlay');
   const startBtn = document.getElementById('startBtn');
+  const multiNodeBtn = document.getElementById('multiNodeBtn');
   const resumeBtn = document.getElementById('resumeBtn');
   const restartPauseBtn = document.getElementById('restartPauseBtn');
   const retryBtn = document.getElementById('retryBtn');
@@ -68,6 +69,15 @@
     { x: 0, y: 0, baseX: 0, baseY: 0, w: 96, h: 12, rangeX: 90, phaseOffset: 0, glow: 0 },
     { x: 0, y: 0, baseX: 0, baseY: 0, w: 96, h: 12, rangeX: 90, phaseOffset: Math.PI, glow: 0 },
   ];
+
+  // Advanced Multi-Node Stage: two competing supply output chutes
+  let stageMode = 'intro'; // 'intro' | 'multinode'
+  const chutes = [
+    { side: 'left',  x: 0, y: 0, w: 42, level: 0.5, rate: 1, color: '#5ef2ff', pulse: 0, label: 'ALPHA' },
+    { side: 'right', x: 0, y: 0, w: 42, level: 0.5, rate: 1, color: '#ff6ec7', pulse: 0, label: 'OMEGA' },
+  ];
+  let hazardShards = [];
+  let flowBalanced = false;
 
   // Input
   const keys = { left: false, right: false, up: false, down: false };
@@ -228,6 +238,12 @@
     movingPlatforms[1].baseY = mpY;
     movingPlatforms[1].w = mpW;
     movingPlatforms[1].rangeX = mpRange;
+
+    // Position competing supply output chutes
+    chutes[0].x = W * 0.24;
+    chutes[0].y = wallThickness;
+    chutes[1].x = W * 0.76;
+    chutes[1].y = wallThickness;
 
     buildCavernScenery();
     if (orb.stuck) {
@@ -418,10 +434,11 @@
     spawnBurst(orb.x, orb.y, '#5ef2ff', 14, 180);
   }
 
-  function startGame() {
+  function startGame(selectedStage = 'intro') {
     ensureAudio();
+    stageMode = selectedStage === 'multinode' ? 'multinode' : 'intro';
     score = 0;
-    wave = 1;
+    wave = stageMode === 'multinode' ? 2 : 1;
     lives = 3;
     combo = 0;
     maxCombo = 0;
@@ -429,6 +446,10 @@
     shards = [];
     shockwaves = [];
     popups = [];
+    hazardShards = [];
+    chutes[0].level = 0.5;
+    chutes[1].level = 0.5;
+    flowBalanced = false;
     spawnWave(wave);
     platform.x = W / 2;
     platform.targetX = W / 2;
@@ -593,6 +614,59 @@
       mp.x = mp.baseX + Math.sin(mPhase) * mp.rangeX;
       mp.y = mp.baseY + Math.cos(mPhase * 2) * (isSynced ? 6 : 12);
       mp.glow = Math.max(0, mp.glow - dt * 3);
+    }
+
+    // Multi-Node Stage: competing supply output chutes & drifting hazard shards
+    if (stageMode === 'multinode' && mode === 'playing') {
+      const bias = clamp((tracks[0].t - tracks[1].t), -0.6, 0.6); // pendulum balance tilts throughput
+      const freqFactor = beatBpm / 110;
+      chutes[0].rate = clamp(1 - bias * 1.1, 0.3, 1.8) * freqFactor;
+      chutes[1].rate = clamp(1 + bias * 1.1, 0.3, 1.8) * freqFactor;
+      chutes[0].level = clamp(chutes[0].level + (chutes[0].rate - 1) * dt * 0.22, 0.08, 1);
+      chutes[1].level = clamp(chutes[1].level + (chutes[1].rate - 1) * dt * 0.22, 0.08, 1);
+      chutes[0].pulse = Math.max(0, chutes[0].pulse - dt * 2.8);
+      chutes[1].pulse = Math.max(0, chutes[1].pulse - dt * 2.8);
+
+      const imbalance = Math.abs(chutes[0].level - chutes[1].level);
+      flowBalanced = imbalance < 0.16;
+      if (flowBalanced) {
+        score += Math.round(dt * 18);
+      }
+
+      // Maintain 3 active drifting resonant hazard shards
+      while (hazardShards.length < 3) {
+        const fromLeft = Math.random() > 0.5;
+        hazardShards.push({
+          x: fromLeft ? wallThickness + 30 : W - wallThickness - 30,
+          y: wallThickness + 90 + Math.random() * (H * 0.34),
+          vx: (fromLeft ? 1 : -1) * (58 + Math.random() * 48),
+          vy: (Math.random() - 0.5) * 28,
+          r: 13,
+          rot: Math.random() * Math.PI * 2,
+          vrot: (Math.random() - 0.5) * 3.5,
+        });
+      }
+
+      for (const h of hazardShards) {
+        h.x += h.vx * dt;
+        h.y += h.vy * dt;
+        h.rot += h.vrot * dt;
+        if (h.x < wallThickness + 24 || h.x > W - wallThickness - 24) h.vx *= -1;
+        if (h.y < wallThickness + 60 || h.y > platform.baseY - 90) h.vy *= -1;
+
+        if (!orb.stuck && Math.hypot(orb.x - h.x, orb.y - h.y) < orb.r + h.r) {
+          orb.vy = -orb.vy;
+          combo = 0;
+          chutes[0].level = clamp(chutes[0].level - 0.12, 0.08, 1);
+          chutes[1].level = clamp(chutes[1].level + 0.12, 0.08, 1);
+          shakeMag = 6;
+          playChime(174.61, 0.08, 0.25, 'sawtooth');
+          spawnBurst(h.x, h.y, '#ff4d6d', 12, 180);
+          spawnShockwave(h.x, h.y, '#ff4d6d', 46);
+          spawnPopup(h.x, h.y - 16, 'DISRUPTED!', '#ff4d6d');
+          updateHUD();
+        }
+      }
     }
   }
 
@@ -1461,6 +1535,72 @@
     }
   }
 
+  function drawSupplyChutes() {
+    if (stageMode !== 'multinode') return;
+    for (const ch of chutes) {
+      const hw = ch.w / 2;
+      ctx.save();
+      ctx.translate(ch.x, ch.y);
+
+      // Chute nozzle
+      ctx.fillStyle = '#1b0f3a';
+      ctx.strokeStyle = ch.color;
+      ctx.lineWidth = 2;
+      ctx.shadowColor = ch.color;
+      ctx.shadowBlur = 12 + ch.pulse * 12;
+      ctx.beginPath();
+      ctx.moveTo(-hw, 0);
+      ctx.lineTo(hw, 0);
+      ctx.lineTo(hw * 0.72, 28);
+      ctx.lineTo(-hw * 0.72, 28);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+
+      // Throughput vertical gauge
+      const gw = 10;
+      const gh = 56;
+      const gx = -gw / 2;
+      const gy = 34;
+      ctx.fillStyle = 'rgba(15, 8, 32, 0.78)';
+      ctx.fillRect(gx, gy, gw, gh);
+      const fillH = gh * ch.level;
+      ctx.fillStyle = flowBalanced ? '#47f0a6' : ch.color;
+      ctx.fillRect(gx, gy + (gh - fillH), gw, fillH);
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(gx, gy, gw, gh);
+
+      ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = flowBalanced ? '#47f0a6' : '#ffffff';
+      ctx.fillText(`${ch.label} ${Math.round(ch.level * 100)}%`, 0, gy + gh + 14);
+      ctx.restore();
+    }
+
+    // Active drifting hazard crystal shards
+    for (const h of hazardShards) {
+      ctx.save();
+      ctx.translate(h.x, h.y);
+      ctx.rotate(h.rot);
+      ctx.shadowColor = '#ff4d6d';
+      ctx.shadowBlur = 16;
+      ctx.fillStyle = '#ff4d6d';
+      ctx.beginPath();
+      ctx.moveTo(0, -h.r * 1.25);
+      ctx.lineTo(h.r * 0.85, 0);
+      ctx.lineTo(0, h.r * 1.25);
+      ctx.lineTo(-h.r * 0.85, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#ffd1dc';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
   function render() {
     ctx.save();
     if (shakeMag > 0.2) {
@@ -1473,6 +1613,7 @@
     for (const c of crystals) drawCrystalFormation(c);
     drawQuartzBoundaries();
     drawInterconnectedNodes();
+    drawSupplyChutes();
     drawMovingPlatforms();
     drawPendulumTracks();
     drawPlatform();
@@ -1569,11 +1710,12 @@
     draggingTrack = -1;
   });
 
-  startBtn.addEventListener('click', startGame);
-  retryBtn.addEventListener('click', startGame);
+  startBtn.addEventListener('click', () => startGame('intro'));
+  multiNodeBtn.addEventListener('click', () => startGame('multinode'));
+  retryBtn.addEventListener('click', () => startGame(stageMode));
   pauseBtn.addEventListener('click', togglePause);
   resumeBtn.addEventListener('click', togglePause);
-  restartPauseBtn.addEventListener('click', startGame);
+  restartPauseBtn.addEventListener('click', () => startGame(stageMode));
 
   soundBtn.addEventListener('click', () => {
     soundEnabled = !soundEnabled;
