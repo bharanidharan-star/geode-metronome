@@ -54,9 +54,20 @@
   let hitStop = 0;
   let shakeMag = 0;
   let beatBpm = 104;
+  let targetBpm = 112;
+  let tempoShiftTimer = 14;
+  let isSynced = false;
+  let wasSynced = false;
+  let syncAccuracy = 0;
   let beatPhase = 0; // 0..1
   let beatPulse = 0; // decaying flash 1..0
   let wallFlash = { left: 0, right: 0, top: 0 };
+
+  // Secondary moving platforms driven by metronome frequency
+  const movingPlatforms = [
+    { x: 0, y: 0, baseX: 0, baseY: 0, w: 96, h: 12, rangeX: 90, phaseOffset: 0, glow: 0 },
+    { x: 0, y: 0, baseX: 0, baseY: 0, w: 96, h: 12, rangeX: 90, phaseOffset: Math.PI, glow: 0 },
+  ];
 
   // Input
   const keys = { left: false, right: false, up: false, down: false };
@@ -204,6 +215,19 @@
     tracks[1].y1 = trackTopY;
     tracks[1].x2 = W - trackMarginX + slant * 0.3;
     tracks[1].y2 = trackBotY;
+
+    // Position secondary metronome-driven moving platforms
+    const mpY = Math.min(platform.baseY - 125, H * 0.62);
+    const mpW = Math.max(76, Math.min(118, W * 0.1));
+    const mpRange = Math.max(45, Math.min(115, W * 0.1));
+    movingPlatforms[0].baseX = W * 0.3;
+    movingPlatforms[0].baseY = mpY;
+    movingPlatforms[0].w = mpW;
+    movingPlatforms[0].rangeX = mpRange;
+    movingPlatforms[1].baseX = W * 0.7;
+    movingPlatforms[1].baseY = mpY;
+    movingPlatforms[1].w = mpW;
+    movingPlatforms[1].rangeX = mpRange;
 
     buildCavernScenery();
     if (orb.stuck) {
@@ -513,6 +537,34 @@
     } else {
       platform.y = platform.baseY + Math.sin(omegaBeat * 2) * amp * 0.7;
     }
+
+    // Shifting target tempo synchronization challenge
+    if (mode === 'playing') {
+      tempoShiftTimer -= dt;
+      if (tempoShiftTimer <= 0) {
+        tempoShiftTimer = Math.max(9, 15 - wave * 0.6);
+        targetBpm = 80 + Math.floor(Math.random() * 60); // 80..139 BPM
+        spawnPopup(W / 2, Math.min(platform.baseY - 165, H * 0.56), `NEW TEMPO: ${targetBpm} BPM`, '#5ef2ff');
+      }
+    }
+
+    const diff = Math.abs(beatBpm - targetBpm);
+    syncAccuracy = clamp(1 - diff / 34, 0, 1);
+    isSynced = diff <= 6;
+    if (isSynced && !wasSynced && mode === 'playing') {
+      playChime(587.33, 0.08, 0.4, 'triangle');
+      playChime(880, 0.06, 0.45, 'sine');
+      spawnPopup(W / 2, Math.min(platform.baseY - 150, H * 0.58), 'CADENCE LOCKED!', '#47f0a6');
+    }
+    wasSynced = isSynced;
+
+    // Move secondary platforms strictly by metronome frequency & phase
+    for (const mp of movingPlatforms) {
+      const mPhase = omegaBeat + mp.phaseOffset;
+      mp.x = mp.baseX + Math.sin(mPhase) * mp.rangeX;
+      mp.y = mp.baseY + Math.cos(mPhase * 2) * (isSynced ? 6 : 12);
+      mp.glow = Math.max(0, mp.glow - dt * 3);
+    }
   }
 
   function getTrackKnob(tr) {
@@ -661,6 +713,28 @@
         playChime(329.63, 0.06, 0.22, 'sine');
         spawnBurst(orb.x, wallThickness, '#ff6ec7', 9, 150);
         spawnShockwave(orb.x, wallThickness, '#ff6ec7', 40);
+      }
+
+      // Moving metronome platform collisions
+      for (const mp of movingPlatforms) {
+        const mhw = mp.w / 2;
+        const mhh = mp.h / 2;
+        if (
+          orb.x + orb.r >= mp.x - mhw &&
+          orb.x - orb.r <= mp.x + mhw &&
+          orb.y + orb.r >= mp.y - mhh &&
+          orb.y - orb.r <= mp.y + mhh
+        ) {
+          orb.vy = orb.y < mp.y ? -Math.abs(orb.vy) : Math.abs(orb.vy);
+          orb.y = orb.y < mp.y ? mp.y - mhh - orb.r : mp.y + mhh + orb.r;
+          mp.glow = 1;
+          const bonus = isSynced ? 75 : 25;
+          score += bonus;
+          playChime(isSynced ? 659.25 : 349.23, 0.06, 0.25, 'triangle');
+          spawnBurst(orb.x, orb.y, isSynced ? '#47f0a6' : '#5ef2ff', 9, 160);
+          spawnShockwave(orb.x, orb.y, isSynced ? '#47f0a6' : '#5ef2ff', 42);
+          updateHUD();
+        }
       }
 
       // Platform collision with momentum & friction transfer
@@ -1215,12 +1289,12 @@
     ctx.translate(coreX, coreY);
     ctx.rotate(elapsed * 0.35);
     const cr = 10 + beatPulse * 4;
-    ctx.globalAlpha = 0.85;
-    ctx.fillStyle = '#1b0f3a';
-    ctx.strokeStyle = '#ffd479';
-    ctx.lineWidth = 1.8;
-    ctx.shadowColor = '#b975ff';
-    ctx.shadowBlur = 14 + beatPulse * 12;
+    ctx.globalAlpha = 0.9;
+    ctx.fillStyle = isSynced ? '#0d3d2f' : '#1b0f3a';
+    ctx.strokeStyle = isSynced ? '#47f0a6' : '#ffd479';
+    ctx.lineWidth = isSynced ? 2.4 : 1.8;
+    ctx.shadowColor = isSynced ? '#47f0a6' : '#b975ff';
+    ctx.shadowBlur = 14 + beatPulse * 12 + (isSynced ? 10 : 0);
     ctx.beginPath();
     ctx.moveTo(0, -cr);
     ctx.lineTo(cr, 0);
@@ -1230,6 +1304,51 @@
     ctx.fill();
     ctx.stroke();
     ctx.restore();
+
+    // Target cadence readout & sync progress bar beneath core node
+    ctx.save();
+    const barW = 92;
+    const barH = 5;
+    const bx = coreX - barW / 2;
+    const by = coreY + 22;
+    ctx.fillStyle = 'rgba(20, 12, 40, 0.8)';
+    ctx.fillRect(bx, by, barW, barH);
+    ctx.fillStyle = isSynced ? '#47f0a6' : '#5ef2ff';
+    ctx.fillRect(bx, by, barW * syncAccuracy, barH);
+    ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = isSynced ? '#47f0a6' : 'rgba(220, 210, 245, 0.82)';
+    ctx.fillText(isSynced ? `SYNC LOCKED • ${targetBpm} BPM` : `TARGET ${targetBpm} BPM`, coreX, by + 16);
+    ctx.restore();
+  }
+
+  function drawMovingPlatforms() {
+    for (const mp of movingPlatforms) {
+      const hw = mp.w / 2;
+      const hh = mp.h / 2;
+      ctx.save();
+      ctx.translate(mp.x, mp.y);
+      ctx.shadowColor = isSynced ? '#47f0a6' : '#5ef2ff';
+      ctx.shadowBlur = (isSynced ? 22 : 12) + mp.glow * 14 + beatPulse * 6;
+      const g = ctx.createLinearGradient(-hw, -hh, hw, hh);
+      g.addColorStop(0, isSynced ? '#47f0a6' : '#5ef2ff');
+      g.addColorStop(0.5, isSynced ? '#e2ffef' : '#b975ff');
+      g.addColorStop(1, isSynced ? '#23b883' : '#6c49d6');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(-hw + 8, -hh);
+      ctx.lineTo(hw - 8, -hh);
+      ctx.lineTo(hw, 0);
+      ctx.lineTo(hw - 8, hh);
+      ctx.lineTo(-hw + 8, hh);
+      ctx.lineTo(-hw, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = isSynced ? '#ffffff' : 'rgba(255,255,255,0.45)';
+      ctx.lineWidth = isSynced ? 1.8 : 1;
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   function drawPendulumTracks() {
@@ -1325,6 +1444,7 @@
     for (const c of crystals) drawCrystalFormation(c);
     drawQuartzBoundaries();
     drawInterconnectedNodes();
+    drawMovingPlatforms();
     drawPendulumTracks();
     drawPlatform();
     drawOrb();
