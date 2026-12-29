@@ -41,9 +41,16 @@
   let maxCombo = 0;
   let soundEnabled = true;
 
-  // Timing & feel
+  // Timing & feel (fixed-timestep accumulator for stable physics)
   let lastTime = 0;
   let elapsed = 0;
+  let accumulator = 0;
+  const FIXED_DT = 1 / 120;
+  const GRAVITY = 420;       // realistic gentle cave gravity (px/s^2)
+  const AIR_DRAG = 0.015;    // subtle air friction
+  const WALL_RESTITUTION = 0.96;
+  const CRYSTAL_RESTITUTION = 0.98;
+  const PLATFORM_FRICTION = 0.34;
   let hitStop = 0;
   let shakeMag = 0;
   let beatBpm = 104;
@@ -60,8 +67,8 @@
 
   // Pendulum weights on quartz-facet tracks (t: 0 = top/fast, 1 = bottom/slow)
   const tracks = [
-    { side: 'left',  x1: 0, y1: 0, x2: 0, y2: 0, t: 0.5, targetT: 0.5, glow: 0, color: '#5ef2ff', label: 'BPM' },
-    { side: 'right', x1: 0, y1: 0, x2: 0, y2: 0, t: 0.5, targetT: 0.5, glow: 0, color: '#ff85d0', label: 'TUNE' },
+    { side: 'left',  x1: 0, y1: 0, x2: 0, y2: 0, t: 0.5, targetT: 0.5, vt: 0, theta: 0.14, omega: 0, glow: 0, color: '#5ef2ff', label: 'BPM' },
+    { side: 'right', x1: 0, y1: 0, x2: 0, y2: 0, t: 0.5, targetT: 0.5, vt: 0, theta: -0.14, omega: 0, glow: 0, color: '#ff85d0', label: 'TUNE' },
   ];
 
   // Color palettes for crystal formations
@@ -456,7 +463,7 @@
     // Keyboard sliding for focused pendulum weight
     if (mode === 'playing' && (keys.up || keys.down)) {
       const tr = tracks[activeTrack];
-      const slideSpeed = 0.75; // full track in ~1.3s
+      const slideSpeed = 0.78;
       if (keys.up) tr.targetT = clamp(tr.targetT - slideSpeed * dt, 0, 1);
       if (keys.down) tr.targetT = clamp(tr.targetT + slideSpeed * dt, 0, 1);
       tr.glow = 1;
@@ -464,7 +471,23 @@
 
     for (let i = 0; i < tracks.length; i++) {
       const tr = tracks[i];
-      tr.t += (tr.targetT - tr.t) * Math.min(1, dt * 16);
+      // Spring-damper movement along quartz-facet track for momentum & friction
+      const stiffness = 140;
+      const damping = 18;
+      const force = (tr.targetT - tr.t) * stiffness - tr.vt * damping;
+      tr.vt += force * dt;
+      tr.t = clamp(tr.t + tr.vt * dt, 0, 1);
+      if (tr.t === 0 || tr.t === 1) tr.vt *= -0.25;
+
+      // True damped pendulum physics: alpha = -(g/L)*sin(theta) - b*omega
+      const L = 0.25 + tr.t * 0.95; // shorter higher up = faster swing
+      const gPend = 9.81;
+      const pendDamp = draggingTrack === i ? 4.5 : 0.12;
+      const beatDrive = Math.sin(beatPhase * Math.PI * 2) * (draggingTrack === i ? 0.05 : 0.28);
+      const alpha = -(gPend / L) * Math.sin(tr.theta) - pendDamp * tr.omega + beatDrive;
+      tr.omega += alpha * dt;
+      tr.theta = clamp(tr.theta + tr.omega * dt, -0.55, 0.55);
+
       tr.glow = Math.max(0, tr.glow - dt * 2.5);
     }
 
@@ -567,25 +590,44 @@
       orb.x = platform.x;
       orb.y = platform.y - platform.h / 2 - orb.r - 3;
     } else {
+      // Gravity + subtle air drag + momentum integration
+      orb.vy += GRAVITY * dt;
+      const drag = Math.max(0, 1 - AIR_DRAG * dt);
+      orb.vx *= drag;
+      orb.vy *= drag;
+      // Keep energy playful & bounded so orb never stalls
+      const speedNow = Math.hypot(orb.vx, orb.vy);
+      const minSpd = orb.speed * 0.78;
+      const maxSpd = orb.speed * 1.38;
+      if (speedNow > 0.001 && speedNow < minSpd) {
+        const s = minSpd / speedNow;
+        orb.vx *= s;
+        orb.vy *= s;
+      } else if (speedNow > maxSpd) {
+        const s = maxSpd / speedNow;
+        orb.vx *= s;
+        orb.vy *= s;
+      }
+
       orb.x += orb.vx * dt;
       orb.y += orb.vy * dt;
-      orb.spin += dt * 4.2;
+      orb.spin += (orb.vx * 0.012 + dt * 2.0) * dt * 10;
       orb.resonance = Math.max(0, orb.resonance - dt * 0.9);
 
       orb.trail.unshift({ x: orb.x, y: orb.y, r: orb.r, res: orb.resonance });
       if (orb.trail.length > 18) orb.trail.pop();
 
-      // Left / Right / Top crystalline boundaries
+      // Left / Right / Top crystalline boundaries with restitution
       if (orb.x - orb.r < wallThickness) {
         orb.x = wallThickness + orb.r;
-        orb.vx = Math.abs(orb.vx);
+        orb.vx = Math.abs(orb.vx) * WALL_RESTITUTION;
         wallFlash.left = 1;
         playChime(246.94, 0.06, 0.22, 'sine');
         spawnBurst(wallThickness, orb.y, '#5ef2ff', 8, 150);
         spawnShockwave(wallThickness, orb.y, '#5ef2ff', 38);
       } else if (orb.x + orb.r > W - wallThickness) {
         orb.x = W - wallThickness - orb.r;
-        orb.vx = -Math.abs(orb.vx);
+        orb.vx = -Math.abs(orb.vx) * WALL_RESTITUTION;
         wallFlash.right = 1;
         playChime(261.63, 0.06, 0.22, 'sine');
         spawnBurst(W - wallThickness, orb.y, '#b975ff', 8, 150);
@@ -594,14 +636,14 @@
 
       if (orb.y - orb.r < wallThickness) {
         orb.y = wallThickness + orb.r;
-        orb.vy = Math.abs(orb.vy);
+        orb.vy = Math.abs(orb.vy) * WALL_RESTITUTION;
         wallFlash.top = 1;
         playChime(329.63, 0.06, 0.22, 'sine');
         spawnBurst(orb.x, wallThickness, '#ff6ec7', 9, 150);
         spawnShockwave(orb.x, wallThickness, '#ff6ec7', 40);
       }
 
-      // Platform collision
+      // Platform collision with momentum & friction transfer
       const halfW = platform.w / 2;
       const halfH = platform.h / 2;
       if (
@@ -615,10 +657,13 @@
         const rel = clamp((orb.x - platform.x) / halfW, -1, 1);
         const angle = -Math.PI / 2 + rel * 1.05;
         const onBeat = beatPhase < 0.22 || beatPhase > 0.78;
-        const speedBoost = onBeat ? 1.08 : 1.0;
+        const speedBoost = onBeat ? 1.12 : 1.02;
 
-        orb.vx = Math.cos(angle) * orb.speed * speedBoost;
-        orb.vy = Math.sin(angle) * orb.speed * speedBoost;
+        // Combine bounce direction with platform momentum/friction
+        const targetVx = Math.cos(angle) * orb.speed * speedBoost + platform.vx * PLATFORM_FRICTION;
+        const targetVy = Math.sin(angle) * orb.speed * speedBoost;
+        orb.vx = clamp(targetVx, -orb.speed * 1.25, orb.speed * 1.25);
+        orb.vy = Math.min(-orb.speed * 0.65, targetVy);
         platform.squash = 0.36;
         platform.glow = 1;
 
@@ -1149,11 +1194,10 @@
         ctx.stroke();
       }
 
-      // Draggable faceted pendulum weight
-      const swing = Math.sin(beatPhase * Math.PI * 2) * (isActive ? 0.04 : 0.09);
+      // Draggable faceted pendulum weight driven by true pendulum angle (tr.theta)
       ctx.save();
       ctx.translate(knob.x, knob.y);
-      ctx.rotate(swing);
+      ctx.rotate(tr.theta);
       const r = isActive ? 13 : 11;
       ctx.shadowColor = tr.color;
       ctx.shadowBlur = isActive ? 22 : isFocused ? 16 : 10;
@@ -1208,9 +1252,13 @@
   }
 
   function loop(now) {
-    const dt = Math.min(0.033, Math.max(0.001, (now - lastTime) / 1000));
+    const frameDt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
     lastTime = now;
-    update(dt);
+    accumulator += frameDt;
+    while (accumulator >= FIXED_DT) {
+      update(FIXED_DT);
+      accumulator -= FIXED_DT;
+    }
     render();
     requestAnimationFrame(loop);
   }
