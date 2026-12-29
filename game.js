@@ -332,6 +332,35 @@
   function spawnWave(waveNum) {
     crystals = [];
     const innerW = W - wallThickness * 2 - 60;
+
+    // Wave 1: Single-screen introductory puzzle with resonant crystal shards
+    if (waveNum === 1) {
+      targetBpm = 112;
+      tempoShiftTimer = 18;
+      const arcCount = 7;
+      const centerX = W / 2;
+      const baseY = wallThickness + Math.max(96, H * 0.16);
+      const radiusX = Math.min(innerW * 0.36, 260);
+      const radiusY = Math.min(H * 0.14, 96);
+      for (let i = 0; i < arcCount; i++) {
+        const a = Math.PI * 0.15 + (i / (arcCount - 1)) * Math.PI * 0.7;
+        crystals.push({
+          x: centerX - Math.cos(a) * radiusX,
+          y: baseY + Math.sin(a) * radiusY,
+          w: 58,
+          h: 34,
+          hp: 1,
+          maxHp: 1,
+          theme: CRYSTAL_THEMES[i % CRYSTAL_THEMES.length],
+          hitFlash: 0,
+          scale: 0.01,
+          phase: i * 0.55,
+        });
+      }
+      orb.speed = clamp(Math.min(W, H) * 0.7, 410, 580);
+      return;
+    }
+
     const cols = clamp(Math.floor(innerW / 86), 5, 10);
     const rows = clamp(3 + Math.floor((waveNum - 1) / 2), 3, 5);
     const cellW = Math.min(92, innerW / cols);
