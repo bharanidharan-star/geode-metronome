@@ -1,0 +1,1115 @@
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  // UI elements
+  const hud = document.getElementById('hud');
+  const scoreVal = document.getElementById('scoreVal');
+  const waveVal = document.getElementById('waveVal');
+  const comboBadge = document.getElementById('comboBadge');
+  const comboVal = document.getElementById('comboVal');
+  const livesDisplay = document.getElementById('livesDisplay');
+  const soundBtn = document.getElementById('soundBtn');
+  const pauseBtn = document.getElementById('pauseBtn');
+  const startOverlay = document.getElementById('startOverlay');
+  const pauseOverlay = document.getElementById('pauseOverlay');
+  const gameOverOverlay = document.getElementById('gameOverOverlay');
+  const startBtn = document.getElementById('startBtn');
+  const resumeBtn = document.getElementById('resumeBtn');
+  const restartPauseBtn = document.getElementById('restartPauseBtn');
+  const retryBtn = document.getElementById('retryBtn');
+  const finalScore = document.getElementById('finalScore');
+  const bestScoreEl = document.getElementById('bestScore');
+  const finalWave = document.getElementById('finalWave');
+  const launchHint = document.getElementById('launchHint');
+
+  // Responsive viewport
+  let W = 1280;
+  let H = 720;
+  let DPR = 1;
+  let wallThickness = 36;
+
+  // Game state
+  let mode = 'title'; // 'title' | 'playing' | 'paused' | 'gameover'
+  let score = 0;
+  let bestScore = Number(localStorage.getItem('geode_metronome_best') || 0);
+  let wave = 1;
+  let lives = 3;
+  let combo = 0;
+  let maxCombo = 0;
+  let soundEnabled = true;
+
+  // Timing & feel
+  let lastTime = 0;
+  let elapsed = 0;
+  let hitStop = 0;
+  let shakeMag = 0;
+  let beatBpm = 104;
+  let beatPhase = 0; // 0..1
+  let beatPulse = 0; // decaying flash 1..0
+  let wallFlash = { left: 0, right: 0, top: 0 };
+
+  // Input
+  const keys = { left: false, right: false };
+  let pointerX = null;
+
+  // Color palettes for crystal formations
+  const CRYSTAL_THEMES = [
+    { name: 'amethyst', fill: '#a962ff', light: '#e2beff', dark: '#4a1d88', glow: 'rgba(185, 117, 255, 0.65)', note: 293.66 },
+    { name: 'cyan',     fill: '#39e5ff', light: '#c7fbff', dark: '#0b5c7a', glow: 'rgba(94, 242, 255, 0.65)',  note: 329.63 },
+    { name: 'rose',     fill: '#ff5eb8', light: '#ffd1ec', dark: '#7c1a54', glow: 'rgba(255, 110, 199, 0.65)', note: 392.00 },
+    { name: 'citrine',  fill: '#ffbe55', light: '#fff0bf', dark: '#8a500c', glow: 'rgba(255, 208, 110, 0.65)', note: 440.00 },
+    { name: 'emerald',  fill: '#47f0a6', light: '#cbffe6', dark: '#0e6b47', glow: 'rgba(71, 240, 166, 0.65)',  note: 523.25 },
+  ];
+
+  // Entities
+  const platform = {
+    x: 0,
+    y: 0,
+    w: 150,
+    h: 18,
+    vx: 0,
+    targetX: 0,
+    squash: 0,
+    glow: 0,
+    tilt: 0,
+  };
+
+  const orb = {
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    r: 10,
+    stuck: true,
+    speed: 480,
+    resonance: 0,
+    trail: [],
+    spin: 0,
+  };
+
+  let crystals = [];
+  let wallCrystals = [];
+  let bgSpires = [];
+  let motes = [];
+  let particles = [];
+  let shards = [];
+  let shockwaves = [];
+  let popups = [];
+
+  // Web Audio synthesizer for crystalline chimes
+  let audioCtx = null;
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+  }
+
+  function playChime(freq, gainLevel = 0.08, duration = 0.35, type = 'sine') {
+    if (!soundEnabled || !audioCtx) return;
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const osc2 = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc2.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, now);
+    osc2.frequency.setValueAtTime(freq * 2, now);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(gainLevel, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    const g2 = audioCtx.createGain();
+    g2.gain.setValueAtTime(gainLevel * 0.25, now);
+
+    osc.connect(gain);
+    osc2.connect(g2);
+    g2.connect(gain);
+    gain.connect(audioCtx.destination);
+
+    osc.start(now);
+    osc2.start(now);
+    osc.stop(now + duration + 0.02);
+    osc2.stop(now + duration + 0.02);
+  }
+
+  // Deterministic pseudo-random helper for consistent cavern scenery
+  function mulberry32(a) {
+    return function () {
+      let t = (a += 0x6d2b79f5);
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = Math.floor(W * DPR);
+    canvas.height = Math.floor(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+    wallThickness = Math.max(22, Math.min(44, Math.min(W, H) * 0.048));
+    platform.w = Math.max(110, Math.min(185, W * 0.16));
+    platform.h = Math.max(15, Math.min(20, H * 0.024));
+    platform.y = H - Math.max(46, H * 0.085);
+    if (platform.x === 0) {
+      platform.x = W / 2;
+      platform.targetX = W / 2;
+    } else {
+      platform.x = clamp(platform.x, wallThickness + platform.w / 2, W - wallThickness - platform.w / 2);
+    }
+
+    orb.r = Math.max(8, Math.min(12, Math.min(W, H) * 0.015));
+    orb.speed = clamp(Math.min(W, H) * 0.72, 420, 620) + (wave - 1) * 28;
+
+    buildCavernScenery();
+    if (orb.stuck) {
+      orb.x = platform.x;
+      orb.y = platform.y - platform.h / 2 - orb.r - 3;
+    }
+  }
+
+  function clamp(v, min, max) {
+    return v < min ? min : v > max ? max : v;
+  }
+
+  function buildCavernScenery() {
+    const rand = mulberry32(20261229);
+    wallCrystals = [];
+    bgSpires = [];
+
+    // Background parallax rock spires (top & bottom)
+    const spireCount = Math.max(10, Math.floor(W / 95));
+    for (let i = 0; i < spireCount; i++) {
+      const x = (i / (spireCount - 1)) * W + (rand() - 0.5) * 40;
+      bgSpires.push({
+        x,
+        top: true,
+        w: 40 + rand() * 80,
+        h: 70 + rand() * (H * 0.22),
+        hue: rand() > 0.4 ? 265 : 205,
+        alpha: 0.16 + rand() * 0.18,
+      });
+      bgSpires.push({
+        x: x + (rand() - 0.5) * 50,
+        top: false,
+        w: 48 + rand() * 90,
+        h: 65 + rand() * (H * 0.2),
+        hue: rand() > 0.5 ? 275 : 220,
+        alpha: 0.14 + rand() * 0.18,
+      });
+    }
+
+    // Left & right glowing quartz wall clusters
+    const sideSteps = Math.max(8, Math.floor(H / 62));
+    for (let i = 0; i < sideSteps; i++) {
+      const y = (i / sideSteps) * H + rand() * 24;
+      const tL = CRYSTAL_THEMES[Math.floor(rand() * 3)];
+      const tR = CRYSTAL_THEMES[Math.floor(rand() * 3)];
+      wallCrystals.push({
+        side: 'left',
+        x: wallThickness * 0.35,
+        y,
+        len: wallThickness * (0.75 + rand() * 0.9),
+        thick: 14 + rand() * 20,
+        angle: (rand() - 0.5) * 0.55,
+        theme: tL,
+        phase: rand() * Math.PI * 2,
+      });
+      wallCrystals.push({
+        side: 'right',
+        x: W - wallThickness * 0.35,
+        y,
+        len: wallThickness * (0.75 + rand() * 0.9),
+        thick: 14 + rand() * 20,
+        angle: Math.PI + (rand() - 0.5) * 0.55,
+        theme: tR,
+        phase: rand() * Math.PI * 2,
+      });
+    }
+
+    // Top quartz arch crystals
+    const topSteps = Math.max(12, Math.floor(W / 68));
+    for (let i = 0; i < topSteps; i++) {
+      const x = wallThickness + (i / (topSteps - 1)) * (W - wallThickness * 2);
+      const t = CRYSTAL_THEMES[Math.floor(rand() * CRYSTAL_THEMES.length)];
+      wallCrystals.push({
+        side: 'top',
+        x,
+        y: wallThickness * 0.3,
+        len: wallThickness * (0.8 + rand() * 1.1),
+        thick: 14 + rand() * 18,
+        angle: Math.PI / 2 + (rand() - 0.5) * 0.48,
+        theme: t,
+        phase: rand() * Math.PI * 2,
+      });
+    }
+
+    // Ambient floating dust motes
+    if (motes.length === 0) {
+      for (let i = 0; i < 42; i++) {
+        motes.push({
+          x: Math.random() * W,
+          y: Math.random() * H,
+          vx: (Math.random() - 0.5) * 14,
+          vy: -8 - Math.random() * 16,
+          r: 1 + Math.random() * 2.4,
+          alpha: 0.25 + Math.random() * 0.55,
+          phase: Math.random() * Math.PI * 2,
+          color: Math.random() > 0.45 ? '#79f3ff' : '#d29bff',
+        });
+      }
+    }
+  }
+
+  function spawnWave(waveNum) {
+    crystals = [];
+    const innerW = W - wallThickness * 2 - 60;
+    const cols = clamp(Math.floor(innerW / 86), 5, 10);
+    const rows = clamp(3 + Math.floor((waveNum - 1) / 2), 3, 5);
+    const cellW = Math.min(92, innerW / cols);
+    const cellH = Math.min(46, (H * 0.34) / rows);
+    const startX = W / 2 - (cols * cellW) / 2 + cellW / 2;
+    const startY = wallThickness + Math.max(66, H * 0.11);
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        // Carve a graceful geode diamond/arch pattern
+        if (waveNum % 2 === 0 && (r + c) % 4 === 0 && r > 0) continue;
+        if (waveNum % 3 === 0 && Math.abs(c - (cols - 1) / 2) < 0.8 && r === rows - 1) continue;
+
+        const themeIdx = (r + c + waveNum) % CRYSTAL_THEMES.length;
+        const hp = r === 0 && waveNum >= 2 ? 2 : 1;
+        crystals.push({
+          x: startX + c * cellW,
+          y: startY + r * cellH,
+          w: cellW * 0.8,
+          h: cellH * 0.72,
+          hp,
+          maxHp: hp,
+          theme: CRYSTAL_THEMES[themeIdx],
+          hitFlash: 0,
+          scale: 0.01,
+          phase: (r * 0.7 + c * 0.45),
+        });
+      }
+    }
+    orb.speed = clamp(Math.min(W, H) * 0.72, 420, 620) + (waveNum - 1) * 26;
+    beatBpm = Math.min(132, 104 + (waveNum - 1) * 4);
+  }
+
+  function resetOrbOnPlatform() {
+    orb.stuck = true;
+    orb.vx = 0;
+    orb.vy = 0;
+    orb.x = platform.x;
+    orb.y = platform.y - platform.h / 2 - orb.r - 3;
+    orb.trail = [];
+    orb.resonance = 0;
+    if (mode === 'playing') launchHint.classList.remove('hidden');
+  }
+
+  function launchOrb() {
+    if (!orb.stuck || mode !== 'playing') return;
+    ensureAudio();
+    orb.stuck = false;
+    const angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.55;
+    orb.vx = Math.cos(angle) * orb.speed;
+    orb.vy = Math.sin(angle) * orb.speed;
+    platform.squash = 0.28;
+    launchHint.classList.add('hidden');
+    playChime(392, 0.08, 0.3, 'triangle');
+    spawnBurst(orb.x, orb.y, '#5ef2ff', 14, 180);
+  }
+
+  function startGame() {
+    ensureAudio();
+    score = 0;
+    wave = 1;
+    lives = 3;
+    combo = 0;
+    maxCombo = 0;
+    particles = [];
+    shards = [];
+    shockwaves = [];
+    popups = [];
+    spawnWave(wave);
+    platform.x = W / 2;
+    platform.targetX = W / 2;
+    mode = 'playing';
+    resetOrbOnPlatform();
+    updateHUD();
+    startOverlay.classList.add('hidden');
+    pauseOverlay.classList.add('hidden');
+    gameOverOverlay.classList.add('hidden');
+    hud.classList.remove('hidden');
+  }
+
+  function togglePause() {
+    if (mode === 'playing') {
+      mode = 'paused';
+      pauseOverlay.classList.remove('hidden');
+      launchHint.classList.add('hidden');
+    } else if (mode === 'paused') {
+      mode = 'playing';
+      pauseOverlay.classList.add('hidden');
+      if (orb.stuck) launchHint.classList.remove('hidden');
+      lastTime = performance.now();
+    }
+  }
+
+  function updateHUD() {
+    scoreVal.textContent = score.toLocaleString();
+    waveVal.textContent = wave;
+    if (combo >= 2) {
+      comboVal.textContent = `×${combo}`;
+      comboBadge.classList.remove('hidden');
+    } else {
+      comboBadge.classList.add('hidden');
+    }
+    livesDisplay.innerHTML = '';
+    for (let i = 0; i < 3; i++) {
+      const gem = document.createElement('span');
+      gem.className = 'life-gem' + (i >= lives ? ' lost' : '');
+      livesDisplay.appendChild(gem);
+    }
+  }
+
+  function spawnBurst(x, y, color, count = 12, speed = 220) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = speed * (0.35 + Math.random() * 0.85);
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        r: 2 + Math.random() * 3.5,
+        life: 0.45 + Math.random() * 0.35,
+        maxLife: 0.8,
+        color,
+      });
+    }
+  }
+
+  function spawnShards(x, y, theme, count = 8) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 90 + Math.random() * 230;
+      shards.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 70,
+        size: 6 + Math.random() * 9,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 12,
+        life: 0.75 + Math.random() * 0.45,
+        maxLife: 1.2,
+        theme,
+      });
+    }
+  }
+
+  function spawnPopup(x, y, text, color = '#ffd479') {
+    popups.push({ x, y, text, color, life: 0.85, maxLife: 0.85 });
+  }
+
+  function spawnShockwave(x, y, color, maxR = 64) {
+    shockwaves.push({ x, y, r: 8, maxR, color, life: 0.38, maxLife: 0.38 });
+  }
+
+  // Update simulation
+  function update(dt) {
+    elapsed += dt;
+
+    // Gentle metronome beat
+    beatPhase += (beatBpm / 60) * dt;
+    if (beatPhase >= 1) {
+      beatPhase -= 1;
+      beatPulse = 1;
+    } else {
+      beatPulse = Math.max(0, beatPulse - dt * 2.4);
+    }
+
+    wallFlash.left = Math.max(0, wallFlash.left - dt * 3.2);
+    wallFlash.right = Math.max(0, wallFlash.right - dt * 3.2);
+    wallFlash.top = Math.max(0, wallFlash.top - dt * 3.2);
+    shakeMag = Math.max(0, shakeMag - dt * 28);
+
+    // Floating motes always animate
+    for (const m of motes) {
+      m.x += m.vx * dt + Math.sin(elapsed * 0.8 + m.phase) * 8 * dt;
+      m.y += m.vy * dt;
+      if (m.y < -10) {
+        m.y = H + 10;
+        m.x = Math.random() * W;
+      }
+      if (m.x < -10) m.x = W + 10;
+      if (m.x > W + 10) m.x = -10;
+    }
+
+    if (mode !== 'playing') {
+      // Animate background crystals gently on title screen
+      for (const c of crystals) c.scale += (1 - c.scale) * Math.min(1, dt * 6);
+      updateFX(dt);
+      return;
+    }
+
+    if (hitStop > 0) {
+      hitStop -= dt;
+      updateFX(dt);
+      return;
+    }
+
+    // Platform control
+    const prevX = platform.x;
+    const minX = wallThickness + platform.w / 2 + 6;
+    const maxX = W - wallThickness - platform.w / 2 - 6;
+
+    if (keys.left || keys.right) {
+      pointerX = null;
+      const moveSpeed = Math.max(540, W * 0.72);
+      if (keys.left) platform.targetX = platform.x - moveSpeed * dt;
+      if (keys.right) platform.targetX = platform.x + moveSpeed * dt;
+    }
+    if (pointerX !== null) {
+      platform.targetX = pointerX;
+    }
+    platform.targetX = clamp(platform.targetX, minX, maxX);
+    platform.x += (platform.targetX - platform.x) * Math.min(1, dt * 18);
+    platform.vx = (platform.x - prevX) / Math.max(0.001, dt);
+    platform.tilt += (clamp(platform.vx * 0.00022, -0.14, 0.14) - platform.tilt) * Math.min(1, dt * 14);
+    platform.squash *= Math.pow(0.001, dt);
+    platform.glow = Math.max(0, platform.glow - dt * 2.5);
+
+    // Orb update
+    if (orb.stuck) {
+      orb.x = platform.x;
+      orb.y = platform.y - platform.h / 2 - orb.r - 3;
+    } else {
+      orb.x += orb.vx * dt;
+      orb.y += orb.vy * dt;
+      orb.spin += dt * 4.2;
+      orb.resonance = Math.max(0, orb.resonance - dt * 0.9);
+
+      orb.trail.unshift({ x: orb.x, y: orb.y, r: orb.r, res: orb.resonance });
+      if (orb.trail.length > 18) orb.trail.pop();
+
+      // Left / Right / Top crystalline boundaries
+      if (orb.x - orb.r < wallThickness) {
+        orb.x = wallThickness + orb.r;
+        orb.vx = Math.abs(orb.vx);
+        wallFlash.left = 1;
+        playChime(246.94, 0.06, 0.22, 'sine');
+        spawnBurst(wallThickness, orb.y, '#5ef2ff', 8, 150);
+        spawnShockwave(wallThickness, orb.y, '#5ef2ff', 38);
+      } else if (orb.x + orb.r > W - wallThickness) {
+        orb.x = W - wallThickness - orb.r;
+        orb.vx = -Math.abs(orb.vx);
+        wallFlash.right = 1;
+        playChime(261.63, 0.06, 0.22, 'sine');
+        spawnBurst(W - wallThickness, orb.y, '#b975ff', 8, 150);
+        spawnShockwave(W - wallThickness, orb.y, '#b975ff', 38);
+      }
+
+      if (orb.y - orb.r < wallThickness) {
+        orb.y = wallThickness + orb.r;
+        orb.vy = Math.abs(orb.vy);
+        wallFlash.top = 1;
+        playChime(329.63, 0.06, 0.22, 'sine');
+        spawnBurst(orb.x, wallThickness, '#ff6ec7', 9, 150);
+        spawnShockwave(orb.x, wallThickness, '#ff6ec7', 40);
+      }
+
+      // Platform collision
+      const halfW = platform.w / 2;
+      const halfH = platform.h / 2;
+      if (
+        orb.vy > 0 &&
+        orb.y + orb.r >= platform.y - halfH &&
+        orb.y - orb.r <= platform.y + halfH &&
+        orb.x + orb.r >= platform.x - halfW &&
+        orb.x - orb.r <= platform.x + halfW
+      ) {
+        orb.y = platform.y - halfH - orb.r;
+        const rel = clamp((orb.x - platform.x) / halfW, -1, 1);
+        const angle = -Math.PI / 2 + rel * 1.05;
+        const onBeat = beatPhase < 0.22 || beatPhase > 0.78;
+        const speedBoost = onBeat ? 1.08 : 1.0;
+
+        orb.vx = Math.cos(angle) * orb.speed * speedBoost;
+        orb.vy = Math.sin(angle) * orb.speed * speedBoost;
+        platform.squash = 0.36;
+        platform.glow = 1;
+
+        if (onBeat) {
+          orb.resonance = 1;
+          combo += 1;
+          maxCombo = Math.max(maxCombo, combo);
+          spawnPopup(orb.x, platform.y - 26, 'RESONANT!', '#ffd479');
+          spawnShockwave(orb.x, platform.y - halfH, '#ffd479', 68);
+          playChime(523.25, 0.09, 0.38, 'triangle');
+          score += 25 * Math.max(1, combo);
+        } else {
+          combo = 0;
+          spawnShockwave(orb.x, platform.y - halfH, '#5ef2ff', 42);
+          playChime(196, 0.07, 0.2, 'triangle');
+        }
+        spawnBurst(orb.x, platform.y - halfH, onBeat ? '#ffd479' : '#5ef2ff', onBeat ? 16 : 10, 190);
+        updateHUD();
+      }
+
+      // Crystal formation collisions
+      for (let i = crystals.length - 1; i >= 0; i--) {
+        const c = crystals[i];
+        c.hitFlash = Math.max(0, c.hitFlash - dt * 5);
+        c.scale += (1 - c.scale) * Math.min(1, dt * 8);
+
+        const closestX = clamp(orb.x, c.x - c.w / 2, c.x + c.w / 2);
+        const closestY = clamp(orb.y, c.y - c.h / 2, c.y + c.h / 2);
+        const dx = orb.x - closestX;
+        const dy = orb.y - closestY;
+        if (dx * dx + dy * dy <= orb.r * orb.r) {
+          // Reflect along dominant axis
+          if (Math.abs(dx) > Math.abs(dy)) {
+            orb.vx = -orb.vx;
+          } else {
+            orb.vy = -orb.vy;
+          }
+
+          c.hp -= 1;
+          c.hitFlash = 1;
+          playChime(c.theme.note * (1 + Math.min(combo, 8) * 0.03), 0.085, 0.42, 'sine');
+
+          if (c.hp <= 0) {
+            const mult = Math.max(1, combo + 1);
+            const pts = 100 * mult;
+            score += pts;
+            combo += 1;
+            maxCombo = Math.max(maxCombo, combo);
+            spawnShards(c.x, c.y, c.theme, 9);
+            spawnBurst(c.x, c.y, c.theme.light, 14, 240);
+            spawnShockwave(c.x, c.y, c.theme.fill, 60);
+            spawnPopup(c.x, c.y, `+${pts}`, c.theme.light);
+            crystals.splice(i, 1);
+            hitStop = 0.022;
+            shakeMag = Math.min(9, shakeMag + 4.5);
+          } else {
+            score += 40;
+            spawnBurst(c.x, c.y, c.theme.light, 8, 160);
+            spawnShockwave(c.x, c.y, c.theme.fill, 40);
+            shakeMag = Math.min(6, shakeMag + 2);
+          }
+          updateHUD();
+          break;
+        }
+      }
+
+      // Check wave clear
+      if (crystals.length === 0) {
+        wave += 1;
+        score += 500;
+        spawnPopup(W / 2, H * 0.42, `WAVE ${wave}`, '#5ef2ff');
+        playChime(523.25, 0.1, 0.6, 'triangle');
+        playChime(659.25, 0.08, 0.65, 'sine');
+        playChime(783.99, 0.07, 0.7, 'sine');
+        spawnWave(wave);
+        resetOrbOnPlatform();
+        updateHUD();
+      }
+
+      // Lost orb at bottom boundary
+      if (orb.y - orb.r > H + 20) {
+        lives -= 1;
+        combo = 0;
+        shakeMag = 8;
+        playChime(146.83, 0.1, 0.45, 'sawtooth');
+        updateHUD();
+        if (lives <= 0) {
+          mode = 'gameover';
+          if (score > bestScore) {
+            bestScore = score;
+            localStorage.setItem('geode_metronome_best', String(bestScore));
+          }
+          finalScore.textContent = score.toLocaleString();
+          bestScoreEl.textContent = bestScore.toLocaleString();
+          finalWave.textContent = wave;
+          gameOverOverlay.classList.remove('hidden');
+          launchHint.classList.add('hidden');
+        } else {
+          resetOrbOnPlatform();
+        }
+      }
+    }
+
+    // Animate remaining crystal scales
+    for (const c of crystals) {
+      c.scale += (1 - c.scale) * Math.min(1, dt * 8);
+      c.hitFlash = Math.max(0, c.hitFlash - dt * 5);
+    }
+
+    updateFX(dt);
+  }
+
+  function updateFX(dt) {
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= 0.96;
+      p.vy *= 0.96;
+      p.life -= dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+    for (let i = shards.length - 1; i >= 0; i--) {
+      const s = shards[i];
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.vy += 420 * dt;
+      s.rot += s.vrot * dt;
+      s.life -= dt;
+      if (s.life <= 0) shards.splice(i, 1);
+    }
+    for (let i = shockwaves.length - 1; i >= 0; i--) {
+      const w = shockwaves[i];
+      w.life -= dt;
+      const t = 1 - Math.max(0, w.life / w.maxLife);
+      w.r = 8 + (w.maxR - 8) * (1 - Math.pow(1 - t, 3));
+      if (w.life <= 0) shockwaves.splice(i, 1);
+    }
+    for (let i = popups.length - 1; i >= 0; i--) {
+      const pop = popups[i];
+      pop.y -= 42 * dt;
+      pop.life -= dt;
+      if (pop.life <= 0) popups.splice(i, 1);
+    }
+  }
+
+  // Rendering
+  function drawBackground() {
+    const grad = ctx.createRadialGradient(W / 2, H * 0.36, 40, W / 2, H * 0.5, Math.max(W, H) * 0.78);
+    grad.addColorStop(0, '#24144b');
+    grad.addColorStop(0.5, '#130a2b');
+    grad.addColorStop(1, '#070412');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle cavern light rays pulsing with the metronome
+    ctx.save();
+    const rayAlpha = 0.035 + beatPulse * 0.03;
+    ctx.fillStyle = `rgba(120, 225, 255, ${rayAlpha})`;
+    for (let i = 0; i < 3; i++) {
+      const x = W * (0.2 + i * 0.3) + Math.sin(elapsed * 0.25 + i) * 30;
+      ctx.beginPath();
+      ctx.moveTo(x - 60, 0);
+      ctx.lineTo(x + 60, 0);
+      ctx.lineTo(x + 190, H);
+      ctx.lineTo(x - 190, H);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Background parallax rock spires
+    for (const s of bgSpires) {
+      ctx.save();
+      ctx.fillStyle = `hsla(${s.hue}, 52%, 14%, ${s.alpha})`;
+      ctx.beginPath();
+      if (s.top) {
+        ctx.moveTo(s.x - s.w / 2, 0);
+        ctx.lineTo(s.x + s.w / 2, 0);
+        ctx.lineTo(s.x, s.h);
+      } else {
+        ctx.moveTo(s.x - s.w / 2, H);
+        ctx.lineTo(s.x + s.w / 2, H);
+        ctx.lineTo(s.x, H - s.h);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Subtle metronome ring in cavern center
+    ctx.save();
+    const ringR = Math.min(W, H) * (0.14 + (1 - beatPhase) * 0.08);
+    ctx.strokeStyle = `rgba(185, 117, 255, ${0.06 + beatPulse * 0.09})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(W / 2, H * 0.56, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Floating bioluminescent motes
+    for (const m of motes) {
+      const twinkle = 0.65 + 0.35 * Math.sin(elapsed * 2.2 + m.phase);
+      ctx.fillStyle = m.color;
+      ctx.globalAlpha = m.alpha * twinkle;
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawQuartzBoundaries() {
+    // Solid glowing quartz rock borders
+    const borderGradL = ctx.createLinearGradient(0, 0, wallThickness, 0);
+    borderGradL.addColorStop(0, '#0a0518');
+    borderGradL.addColorStop(0.7, '#221247');
+    borderGradL.addColorStop(1, `rgba(94, 242, 255, ${0.42 + wallFlash.left * 0.5 + beatPulse * 0.14})`);
+    ctx.fillStyle = borderGradL;
+    ctx.fillRect(0, 0, wallThickness, H);
+
+    const borderGradR = ctx.createLinearGradient(W, 0, W - wallThickness, 0);
+    borderGradR.addColorStop(0, '#0a0518');
+    borderGradR.addColorStop(0.7, '#221247');
+    borderGradR.addColorStop(1, `rgba(185, 117, 255, ${0.42 + wallFlash.right * 0.5 + beatPulse * 0.14})`);
+    ctx.fillStyle = borderGradR;
+    ctx.fillRect(W - wallThickness, 0, wallThickness, H);
+
+    const borderGradT = ctx.createLinearGradient(0, 0, 0, wallThickness);
+    borderGradT.addColorStop(0, '#0a0518');
+    borderGradT.addColorStop(0.7, '#24124a');
+    borderGradT.addColorStop(1, `rgba(255, 110, 199, ${0.4 + wallFlash.top * 0.5 + beatPulse * 0.14})`);
+    ctx.fillStyle = borderGradT;
+    ctx.fillRect(0, 0, W, wallThickness);
+
+    // Faceted crystal clusters protruding from the walls
+    for (const wc of wallCrystals) {
+      const pulse = 0.72 + 0.28 * Math.sin(elapsed * 2 + wc.phase) + beatPulse * 0.2;
+      const flash = wc.side === 'left' ? wallFlash.left : wc.side === 'right' ? wallFlash.right : wallFlash.top;
+      ctx.save();
+      ctx.translate(wc.x, wc.y);
+      ctx.rotate(wc.angle);
+
+      const g = ctx.createLinearGradient(0, 0, wc.len, 0);
+      g.addColorStop(0, wc.theme.dark);
+      g.addColorStop(0.55, wc.theme.fill);
+      g.addColorStop(1, flash > 0.2 ? '#ffffff' : wc.theme.light);
+
+      ctx.globalAlpha = clamp(0.65 * pulse + flash * 0.35, 0, 1);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(0, -wc.thick / 2);
+      ctx.lineTo(wc.len * 0.72, -wc.thick * 0.35);
+      ctx.lineTo(wc.len, 0);
+      ctx.lineTo(wc.len * 0.72, wc.thick * 0.35);
+      ctx.lineTo(0, wc.thick / 2);
+      ctx.closePath();
+      ctx.fill();
+
+      // Inner ridge highlight
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(2, 0);
+      ctx.lineTo(wc.len, 0);
+      ctx.stroke();
+
+      ctx.restore();
+    }
+  }
+
+  function drawCrystalFormation(c) {
+    const bob = Math.sin(elapsed * 2.2 + c.phase) * 2.2;
+    const hw = (c.w / 2) * c.scale;
+    const hh = (c.h / 2) * c.scale;
+
+    ctx.save();
+    ctx.translate(c.x, c.y + bob);
+
+    // Glow aura
+    ctx.shadowColor = c.theme.glow;
+    ctx.shadowBlur = 14 + c.hitFlash * 16 + beatPulse * 6;
+
+    const grad = ctx.createLinearGradient(-hw, -hh, hw, hh);
+    grad.addColorStop(0, c.hitFlash > 0.2 ? '#ffffff' : c.theme.light);
+    grad.addColorStop(0.45, c.theme.fill);
+    grad.addColorStop(1, c.theme.dark);
+    ctx.fillStyle = grad;
+
+    // Faceted crystal hexagonal prism
+    ctx.beginPath();
+    ctx.moveTo(-hw * 0.72, -hh);
+    ctx.lineTo(hw * 0.72, -hh);
+    ctx.lineTo(hw, 0);
+    ctx.lineTo(hw * 0.72, hh);
+    ctx.lineTo(-hw * 0.72, hh);
+    ctx.lineTo(-hw, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.shadowBlur = 0;
+
+    // Top facet shine
+    ctx.fillStyle = 'rgba(255,255,255,0.28)';
+    ctx.beginPath();
+    ctx.moveTo(-hw * 0.62, -hh * 0.85);
+    ctx.lineTo(hw * 0.62, -hh * 0.85);
+    ctx.lineTo(hw * 0.3, -hh * 0.1);
+    ctx.lineTo(-hw * 0.3, -hh * 0.1);
+    ctx.closePath();
+    ctx.fill();
+
+    // Rim outline
+    ctx.strokeStyle = c.hp >= 2 ? 'rgba(255, 255, 255, 0.85)' : 'rgba(255, 255, 255, 0.42)';
+    ctx.lineWidth = c.hp >= 2 ? 2 : 1;
+    ctx.beginPath();
+    ctx.moveTo(-hw * 0.72, -hh);
+    ctx.lineTo(hw * 0.72, -hh);
+    ctx.lineTo(hw, 0);
+    ctx.lineTo(hw * 0.72, hh);
+    ctx.lineTo(-hw * 0.72, hh);
+    ctx.lineTo(-hw, 0);
+    ctx.closePath();
+    ctx.stroke();
+
+    // Subtle crack lines if armored crystal was hit once
+    if (c.maxHp > 1 && c.hp === 1) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(-hw * 0.25, -hh * 0.6);
+      ctx.lineTo(0, 0);
+      ctx.lineTo(hw * 0.3, hh * 0.55);
+      ctx.moveTo(0, 0);
+      ctx.lineTo(-hw * 0.35, hh * 0.35);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  function drawPlatform() {
+    ctx.save();
+    ctx.translate(platform.x, platform.y);
+    ctx.rotate(platform.tilt);
+    const sx = 1 + platform.squash * 0.24;
+    const sy = 1 - platform.squash * 0.28;
+    ctx.scale(sx, sy);
+
+    const hw = platform.w / 2;
+    const hh = platform.h / 2;
+
+    // Beat halo underneath platform
+    const onBeat = beatPhase < 0.22 || beatPhase > 0.78;
+    ctx.shadowColor = onBeat ? '#ffd479' : '#5ef2ff';
+    ctx.shadowBlur = 18 + platform.glow * 18 + (onBeat ? 10 : 0);
+
+    const grad = ctx.createLinearGradient(-hw, -hh, hw, hh);
+    grad.addColorStop(0, '#5ef2ff');
+    grad.addColorStop(0.5, onBeat ? '#ffe6a3' : '#d29bff');
+    grad.addColorStop(1, '#ff6ec7');
+    ctx.fillStyle = grad;
+
+    ctx.beginPath();
+    ctx.moveTo(-hw + 12, -hh);
+    ctx.lineTo(hw - 12, -hh);
+    ctx.lineTo(hw, 0);
+    ctx.lineTo(hw - 16, hh);
+    ctx.lineTo(-hw + 16, hh);
+    ctx.lineTo(-hw, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.shadowBlur = 0;
+
+    // Inner bright crest
+    ctx.fillStyle = 'rgba(255,255,255,0.42)';
+    ctx.beginPath();
+    ctx.moveTo(-hw * 0.7, -hh + 2);
+    ctx.lineTo(hw * 0.7, -hh + 2);
+    ctx.lineTo(hw * 0.45, -1);
+    ctx.lineTo(-hw * 0.45, -1);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawOrb() {
+    // Trail
+    for (let i = orb.trail.length - 1; i >= 0; i--) {
+      const t = orb.trail[i];
+      const frac = 1 - i / orb.trail.length;
+      ctx.save();
+      ctx.globalAlpha = frac * 0.42;
+      ctx.fillStyle = t.res > 0.25 ? '#ffd479' : '#5ef2ff';
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, t.r * frac * 0.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Main radiant orb
+    ctx.save();
+    ctx.translate(orb.x, orb.y);
+    ctx.rotate(orb.spin);
+    ctx.shadowColor = orb.resonance > 0.2 ? '#ffd479' : '#5ef2ff';
+    ctx.shadowBlur = 22 + orb.resonance * 14;
+
+    const grad = ctx.createRadialGradient(-orb.r * 0.3, -orb.r * 0.3, 1, 0, 0, orb.r);
+    grad.addColorStop(0, '#ffffff');
+    grad.addColorStop(0.45, orb.resonance > 0.2 ? '#ffe08a' : '#85f7ff');
+    grad.addColorStop(1, orb.resonance > 0.2 ? '#ff8ad4' : '#8f5eff');
+    ctx.fillStyle = grad;
+
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const px = Math.cos(a) * orb.r;
+      const py = Math.sin(a) * orb.r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawFX() {
+    // Shockwaves
+    for (const w of shockwaves) {
+      const alpha = Math.max(0, w.life / w.maxLife);
+      ctx.save();
+      ctx.strokeStyle = w.color;
+      ctx.globalAlpha = alpha * 0.8;
+      ctx.lineWidth = 2.5 * alpha;
+      ctx.beginPath();
+      ctx.arc(w.x, w.y, w.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Falling crystal shards
+    for (const s of shards) {
+      const alpha = Math.max(0, s.life / s.maxLife);
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      ctx.rotate(s.rot);
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = s.theme.fill;
+      ctx.beginPath();
+      ctx.moveTo(0, -s.size);
+      ctx.lineTo(s.size * 0.55, 0);
+      ctx.lineTo(0, s.size);
+      ctx.lineTo(-s.size * 0.55, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Particles
+    for (const p of particles) {
+      const alpha = Math.max(0, p.life / p.maxLife);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r * alpha, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Floating score popups
+    for (const pop of popups) {
+      const alpha = Math.max(0, pop.life / pop.maxLife);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = '800 16px "Segoe UI", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = pop.color;
+      ctx.shadowColor = 'rgba(0,0,0,0.6)';
+      ctx.shadowBlur = 8;
+      ctx.fillText(pop.text, pop.x, pop.y);
+      ctx.restore();
+    }
+  }
+
+  function render() {
+    ctx.save();
+    if (shakeMag > 0.2) {
+      const sx = (Math.random() - 0.5) * shakeMag;
+      const sy = (Math.random() - 0.5) * shakeMag;
+      ctx.translate(sx, sy);
+    }
+
+    drawBackground();
+    for (const c of crystals) drawCrystalFormation(c);
+    drawQuartzBoundaries();
+    drawPlatform();
+    drawOrb();
+    drawFX();
+
+    ctx.restore();
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.033, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  // Event listeners
+  window.addEventListener('resize', resize);
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = true;
+    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = true;
+    if (e.key === ' ') {
+      e.preventDefault();
+      if (mode === 'playing') launchOrb();
+    }
+    if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
+      if (mode === 'playing' || mode === 'paused') togglePause();
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = false;
+    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = false;
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (mode !== 'playing') return;
+    pointerX = e.clientX;
+  });
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (mode !== 'playing') return;
+    pointerX = e.clientX;
+    if (orb.stuck) launchOrb();
+  });
+
+  startBtn.addEventListener('click', startGame);
+  retryBtn.addEventListener('click', startGame);
+  pauseBtn.addEventListener('click', togglePause);
+  resumeBtn.addEventListener('click', togglePause);
+  restartPauseBtn.addEventListener('click', startGame);
+
+  soundBtn.addEventListener('click', () => {
+    soundEnabled = !soundEnabled;
+    soundBtn.textContent = soundEnabled ? '🔊' : '🔇';
+    if (soundEnabled) ensureAudio();
+  });
+
+  // Boot
+  resize();
+  spawnWave(1);
+  resetOrbOnPlatform();
+  lastTime = performance.now();
+  requestAnimationFrame(loop);
+})();

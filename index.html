@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Geode Metronome</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- Minimal floating HUD -->
+    <div id="hud" class="hud hidden">
+      <div class="hud-group">
+        <div class="hud-pill">
+          <span class="hud-label">SCORE</span>
+          <span id="scoreVal" class="hud-value">0</span>
+        </div>
+        <div class="hud-pill">
+          <span class="hud-label">WAVE</span>
+          <span id="waveVal" class="hud-value">1</span>
+        </div>
+      </div>
+
+      <div class="hud-center">
+        <div id="comboBadge" class="combo-badge hidden">
+          <span id="comboVal">×1</span>
+        </div>
+      </div>
+
+      <div class="hud-group right">
+        <div id="livesDisplay" class="hud-pill lives" aria-label="Lives"></div>
+        <button id="soundBtn" class="icon-btn" title="Toggle Sound" aria-label="Toggle Sound">🔊</button>
+        <button id="pauseBtn" class="icon-btn" title="Pause (P / Esc)" aria-label="Pause">⏸</button>
+      </div>
+    </div>
+
+    <!-- Start Overlay -->
+    <div id="startOverlay" class="overlay">
+      <div class="overlay-card">
+        <div class="gem-emblem" aria-hidden="true"></div>
+        <h1>GEODE<br /><span>METRONOME</span></h1>
+        <p class="subtitle">
+          Deflect the resonant orb across the glowing quartz cavern.<br />
+          Shatter crystal formations on the beat for harmonic combos.
+        </p>
+        <div class="controls-hint">
+          <span><kbd>←</kbd><kbd>→</kbd> or <kbd>A</kbd><kbd>D</kbd></span>
+          <span>Mouse / Touch Drag</span>
+          <span><kbd>Space</kbd> Launch</span>
+        </div>
+        <button id="startBtn" class="primary-btn">ENTER THE CAVERN</button>
+      </div>
+    </div>
+
+    <!-- Pause Overlay -->
+    <div id="pauseOverlay" class="overlay hidden">
+      <div class="overlay-card compact">
+        <h2>PAUSED</h2>
+        <div class="btn-row">
+          <button id="resumeBtn" class="primary-btn">RESUME</button>
+          <button id="restartPauseBtn" class="secondary-btn">RESTART</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Game Over Overlay -->
+    <div id="gameOverOverlay" class="overlay hidden">
+      <div class="overlay-card compact">
+        <h2>SILENCED</h2>
+        <div class="final-stats">
+          <div class="stat">
+            <span class="stat-label">SCORE</span>
+            <span id="finalScore" class="stat-value">0</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">BEST</span>
+            <span id="bestScore" class="stat-value">0</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">WAVE</span>
+            <span id="finalWave" class="stat-value">1</span>
+          </div>
+        </div>
+        <button id="retryBtn" class="primary-btn">PLAY AGAIN</button>
+      </div>
+    </div>
+
+    <!-- Launch Hint -->
+    <div id="launchHint" class="launch-hint hidden">Click or press Space to launch</div>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
