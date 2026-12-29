@@ -52,8 +52,17 @@
   let wallFlash = { left: 0, right: 0, top: 0 };
 
   // Input
-  const keys = { left: false, right: false };
+  const keys = { left: false, right: false, up: false, down: false };
   let pointerX = null;
+  let draggingTrack = -1; // -1 = none, 0 = left, 1 = right
+  let hoveredTrack = -1;
+  let activeTrack = 0; // keyboard-focused pendulum track
+
+  // Pendulum weights on quartz-facet tracks (t: 0 = top/fast, 1 = bottom/slow)
+  const tracks = [
+    { side: 'left',  x1: 0, y1: 0, x2: 0, y2: 0, t: 0.5, targetT: 0.5, glow: 0, color: '#5ef2ff', label: 'BPM' },
+    { side: 'right', x1: 0, y1: 0, x2: 0, y2: 0, t: 0.5, targetT: 0.5, glow: 0, color: '#ff85d0', label: 'TUNE' },
+  ];
 
   // Color palettes for crystal formations
   const CRYSTAL_THEMES = [
@@ -171,6 +180,20 @@
 
     orb.r = Math.max(8, Math.min(12, Math.min(W, H) * 0.015));
     orb.speed = clamp(Math.min(W, H) * 0.72, 420, 620) + (wave - 1) * 28;
+
+    // Position left & right quartz-facet pendulum tracks cleanly along inner walls
+    const trackMarginX = wallThickness + Math.max(24, W * 0.025);
+    const trackTopY = wallThickness + Math.max(84, H * 0.16);
+    const trackBotY = Math.min(platform.y - 54, H * 0.78);
+    const slant = Math.min(16, W * 0.015);
+    tracks[0].x1 = trackMarginX + slant * 0.3;
+    tracks[0].y1 = trackTopY;
+    tracks[0].x2 = trackMarginX - slant * 0.3;
+    tracks[0].y2 = trackBotY;
+    tracks[1].x1 = W - trackMarginX - slant * 0.3;
+    tracks[1].y1 = trackTopY;
+    tracks[1].x2 = W - trackMarginX + slant * 0.3;
+    tracks[1].y2 = trackBotY;
 
     buildCavernScenery();
     if (orb.stuck) {
@@ -429,9 +452,55 @@
     shockwaves.push({ x, y, r: 8, maxR, color, life: 0.38, maxLife: 0.38 });
   }
 
+  function updateTrackPhysics(dt) {
+    // Keyboard sliding for focused pendulum weight
+    if (mode === 'playing' && (keys.up || keys.down)) {
+      const tr = tracks[activeTrack];
+      const slideSpeed = 0.75; // full track in ~1.3s
+      if (keys.up) tr.targetT = clamp(tr.targetT - slideSpeed * dt, 0, 1);
+      if (keys.down) tr.targetT = clamp(tr.targetT + slideSpeed * dt, 0, 1);
+      tr.glow = 1;
+    }
+
+    for (let i = 0; i < tracks.length; i++) {
+      const tr = tracks[i];
+      tr.t += (tr.targetT - tr.t) * Math.min(1, dt * 16);
+      tr.glow = Math.max(0, tr.glow - dt * 2.5);
+    }
+
+    // Left track smoothly maps to metronome BPM (72..148)
+    beatBpm = Math.round(148 - tracks[0].t * 76);
+  }
+
+  function getTrackKnob(tr) {
+    return {
+      x: tr.x1 + (tr.x2 - tr.x1) * tr.t,
+      y: tr.y1 + (tr.y2 - tr.y1) * tr.t,
+    };
+  }
+
+  function projectToTrack(tr, px, py) {
+    const dx = tr.x2 - tr.x1;
+    const dy = tr.y2 - tr.y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0) return tr.t;
+    return clamp(((px - tr.x1) * dx + (py - tr.y1) * dy) / lenSq, 0, 1);
+  }
+
+  function hitTestTrack(px, py) {
+    const hitRadius = 26;
+    for (let i = 0; i < tracks.length; i++) {
+      const knob = getTrackKnob(tracks[i]);
+      const d = Math.hypot(px - knob.x, py - knob.y);
+      if (d <= hitRadius) return i;
+    }
+    return -1;
+  }
+
   // Update simulation
   function update(dt) {
     elapsed += dt;
+    updateTrackPhysics(dt);
 
     // Gentle metronome beat
     beatPhase += (beatBpm / 60) * dt;
@@ -1037,6 +1106,88 @@
     }
   }
 
+  function drawPendulumTracks() {
+    for (let i = 0; i < tracks.length; i++) {
+      const tr = tracks[i];
+      const knob = getTrackKnob(tr);
+      const isFocused = i === activeTrack && mode === 'playing';
+      const isActive = i === draggingTrack || i === hoveredTrack;
+      const pulse = beatPulse * 0.35;
+
+      ctx.save();
+      // Faceted quartz track rail
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(20, 10, 44, 0.85)';
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.moveTo(tr.x1, tr.y1);
+      ctx.lineTo(tr.x2, tr.y2);
+      ctx.stroke();
+
+      ctx.strokeStyle = isActive || tr.glow > 0.2 ? tr.color : 'rgba(185, 117, 255, 0.45)';
+      ctx.lineWidth = 3;
+      ctx.shadowColor = tr.color;
+      ctx.shadowBlur = isActive ? 14 : 6 + pulse * 8;
+      ctx.beginPath();
+      ctx.moveTo(tr.x1, tr.y1);
+      ctx.lineTo(tr.x2, tr.y2);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+
+      // Quartz facet tick marks along track
+      const ticks = 8;
+      for (let k = 0; k <= ticks; k++) {
+        const f = k / ticks;
+        const tx = tr.x1 + (tr.x2 - tr.x1) * f;
+        const ty = tr.y1 + (tr.y2 - tr.y1) * f;
+        const tw = k % 4 === 0 ? 7 : 4;
+        ctx.strokeStyle = k % 4 === 0 ? 'rgba(255,255,255,0.55)' : 'rgba(255,255,255,0.22)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(tx - tw, ty);
+        ctx.lineTo(tx + tw, ty);
+        ctx.stroke();
+      }
+
+      // Draggable faceted pendulum weight
+      const swing = Math.sin(beatPhase * Math.PI * 2) * (isActive ? 0.04 : 0.09);
+      ctx.save();
+      ctx.translate(knob.x, knob.y);
+      ctx.rotate(swing);
+      const r = isActive ? 13 : 11;
+      ctx.shadowColor = tr.color;
+      ctx.shadowBlur = isActive ? 22 : isFocused ? 16 : 10;
+
+      const wg = ctx.createRadialGradient(-3, -3, 1, 0, 0, r);
+      wg.addColorStop(0, '#ffffff');
+      wg.addColorStop(0.5, tr.color);
+      wg.addColorStop(1, '#2d1661');
+      ctx.fillStyle = wg;
+
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 1.25);
+      ctx.lineTo(r, 0);
+      ctx.lineTo(0, r * 1.25);
+      ctx.lineTo(-r, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = isFocused || isActive ? '#ffffff' : 'rgba(255,255,255,0.55)';
+      ctx.lineWidth = isFocused || isActive ? 2 : 1.2;
+      ctx.stroke();
+      ctx.restore();
+
+      // Minimal readout below track
+      ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = isFocused || isActive ? '#ffffff' : 'rgba(216, 200, 245, 0.72)';
+      const valText = i === 0 ? `${beatBpm} BPM` : `${Math.round((1 - tr.t) * 100)}%`;
+      ctx.fillText(valText, tr.x2, tr.y2 + 18);
+
+      ctx.restore();
+    }
+  }
+
   function render() {
     ctx.save();
     if (shakeMag > 0.2) {
@@ -1048,6 +1199,7 @@
     drawBackground();
     for (const c of crystals) drawCrystalFormation(c);
     drawQuartzBoundaries();
+    drawPendulumTracks();
     drawPlatform();
     drawOrb();
     drawFX();
@@ -1069,6 +1221,19 @@
   window.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = true;
     if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = true;
+    if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
+      e.preventDefault();
+      keys.up = true;
+    }
+    if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
+      e.preventDefault();
+      keys.down = true;
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      activeTrack = (activeTrack + 1) % tracks.length;
+      tracks[activeTrack].glow = 1;
+    }
     if (e.key === ' ') {
       e.preventDefault();
       if (mode === 'playing') launchOrb();
@@ -1081,17 +1246,48 @@
   window.addEventListener('keyup', (e) => {
     if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = false;
     if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = false;
+    if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') keys.up = false;
+    if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') keys.down = false;
   });
 
   canvas.addEventListener('pointermove', (e) => {
+    if (draggingTrack !== -1) {
+      tracks[draggingTrack].targetT = projectToTrack(tracks[draggingTrack], e.clientX, e.clientY);
+      tracks[draggingTrack].glow = 1;
+      canvas.style.cursor = 'grabbing';
+      return;
+    }
+    hoveredTrack = hitTestTrack(e.clientX, e.clientY);
+    canvas.style.cursor = hoveredTrack !== -1 ? 'grab' : (mode === 'playing' ? 'none' : 'default');
     if (mode !== 'playing') return;
     pointerX = e.clientX;
   });
 
   canvas.addEventListener('pointerdown', (e) => {
+    ensureAudio();
+    const hit = hitTestTrack(e.clientX, e.clientY);
+    if (hit !== -1) {
+      draggingTrack = hit;
+      activeTrack = hit;
+      tracks[hit].targetT = projectToTrack(tracks[hit], e.clientX, e.clientY);
+      tracks[hit].glow = 1;
+      canvas.style.cursor = 'grabbing';
+      if (canvas.setPointerCapture) canvas.setPointerCapture(e.pointerId);
+      playChime(hit === 0 ? 440 : 523.25, 0.05, 0.16, 'sine');
+      return;
+    }
     if (mode !== 'playing') return;
     pointerX = e.clientX;
     if (orb.stuck) launchOrb();
+  });
+
+  canvas.addEventListener('pointerup', () => {
+    draggingTrack = -1;
+    canvas.style.cursor = hoveredTrack !== -1 ? 'grab' : (mode === 'playing' ? 'none' : 'default');
+  });
+
+  canvas.addEventListener('pointercancel', () => {
+    draggingTrack = -1;
   });
 
   startBtn.addEventListener('click', startGame);
