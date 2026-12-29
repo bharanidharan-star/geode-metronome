@@ -84,6 +84,7 @@
   const platform = {
     x: 0,
     y: 0,
+    baseY: 0,
     w: 150,
     h: 18,
     vx: 0,
@@ -91,6 +92,7 @@
     squash: 0,
     glow: 0,
     tilt: 0,
+    pattern: 'PULSE',
   };
 
   const orb = {
@@ -177,7 +179,8 @@
     wallThickness = Math.max(22, Math.min(44, Math.min(W, H) * 0.048));
     platform.w = Math.max(110, Math.min(185, W * 0.16));
     platform.h = Math.max(15, Math.min(20, H * 0.024));
-    platform.y = H - Math.max(46, H * 0.085);
+    platform.baseY = H - Math.max(46, H * 0.085);
+    platform.y = platform.baseY;
     if (platform.x === 0) {
       platform.x = W / 2;
       platform.targetX = W / 2;
@@ -493,6 +496,23 @@
 
     // Left track smoothly maps to metronome BPM (72..148)
     beatBpm = Math.round(148 - tracks[0].t * 76);
+
+    // Right track selects interconnected platform movement pattern
+    const tune = 1 - tracks[1].t; // 0 (bottom) .. 1 (top)
+    if (tune < 0.34) platform.pattern = 'PULSE';
+    else if (tune < 0.67) platform.pattern = 'SWAY';
+    else platform.pattern = 'WAVE';
+
+    // Drive platform vertical timing & subtle harmonic motion from connected nodes
+    const omegaBeat = beatPhase * Math.PI * 2;
+    const amp = 4 + tune * 10;
+    if (platform.pattern === 'PULSE') {
+      platform.y = platform.baseY - Math.abs(Math.sin(omegaBeat * 0.5)) * amp;
+    } else if (platform.pattern === 'SWAY') {
+      platform.y = platform.baseY + Math.sin(omegaBeat) * amp * 0.85;
+    } else {
+      platform.y = platform.baseY + Math.sin(omegaBeat * 2) * amp * 0.7;
+    }
   }
 
   function getTrackKnob(tr) {
@@ -1151,6 +1171,67 @@
     }
   }
 
+  function drawInterconnectedNodes() {
+    const kL = getTrackKnob(tracks[0]);
+    const kR = getTrackKnob(tracks[1]);
+    const coreX = W / 2;
+    const coreY = Math.min(platform.baseY - 120, H * 0.66);
+    const platY = platform.y;
+
+    const links = [
+      { x1: kL.x, y1: kL.y, x2: coreX, y2: coreY, color: tracks[0].color },
+      { x1: kR.x, y1: kR.y, x2: coreX, y2: coreY, color: tracks[1].color },
+      { x1: coreX, y1: coreY, x2: platform.x, y2: platY - platform.h / 2, color: '#ffd479' },
+    ];
+
+    const energy = Math.max(tracks[0].glow, tracks[1].glow);
+    ctx.save();
+    for (const ln of links) {
+      ctx.strokeStyle = ln.color;
+      ctx.globalAlpha = 0.2 + beatPulse * 0.24 + energy * 0.28;
+      ctx.lineWidth = 1.6 + energy * 1.4;
+      ctx.setLineDash([6, 8]);
+      ctx.lineDashOffset = -elapsed * (beatBpm * 0.45);
+      ctx.beginPath();
+      ctx.moveTo(ln.x1, ln.y1);
+      ctx.lineTo(ln.x2, ln.y2);
+      ctx.stroke();
+
+      // Traveling resonant pulse orb along conduit
+      const px = ln.x1 + (ln.x2 - ln.x1) * beatPhase;
+      const py = ln.y1 + (ln.y2 - ln.y1) * beatPhase;
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 0.65 + energy * 0.35;
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = ln.color;
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.arc(px, py, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+
+    // Central faceted Harmonic Core Node
+    ctx.translate(coreX, coreY);
+    ctx.rotate(elapsed * 0.35);
+    const cr = 10 + beatPulse * 4;
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = '#1b0f3a';
+    ctx.strokeStyle = '#ffd479';
+    ctx.lineWidth = 1.8;
+    ctx.shadowColor = '#b975ff';
+    ctx.shadowBlur = 14 + beatPulse * 12;
+    ctx.beginPath();
+    ctx.moveTo(0, -cr);
+    ctx.lineTo(cr, 0);
+    ctx.lineTo(0, cr);
+    ctx.lineTo(-cr, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function drawPendulumTracks() {
     for (let i = 0; i < tracks.length; i++) {
       const tr = tracks[i];
@@ -1225,7 +1306,7 @@
       ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = isFocused || isActive ? '#ffffff' : 'rgba(216, 200, 245, 0.72)';
-      const valText = i === 0 ? `${beatBpm} BPM` : `${Math.round((1 - tr.t) * 100)}%`;
+      const valText = i === 0 ? `${beatBpm} BPM` : platform.pattern;
       ctx.fillText(valText, tr.x2, tr.y2 + 18);
 
       ctx.restore();
@@ -1243,6 +1324,7 @@
     drawBackground();
     for (const c of crystals) drawCrystalFormation(c);
     drawQuartzBoundaries();
+    drawInterconnectedNodes();
     drawPendulumTracks();
     drawPlatform();
     drawOrb();
